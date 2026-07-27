@@ -5,7 +5,7 @@ def main():
 
     collector = NewsCollector()
 
-    stats = collector.collect("The Hindu")
+    stats = collector.collect("indian_express")
 
     collector.close()
 

@@ -20,11 +20,16 @@ class EventService:
     Handles automatic event matching and creation.
     """
 
-    def __init__(self, event_repo):
-
+    def __init__(
+        self,
+        event_repo: EventRepository,
+    ):
         self.event_repo = event_repo
-
         self.keyword_extractor = KeywordExtractor()
+
+    # ---------------------------------------------------------------
+    # Public API
+    # ---------------------------------------------------------------
 
     def find_or_create_event(self, article):
         """
@@ -39,9 +44,69 @@ class EventService:
             Event object.
         """
 
-        # ---------------------------------------------------------
-        # Build text for embedding generation
-        # ---------------------------------------------------------
+        article_text = self._prepare_article_text(article)
+
+        embedding, entities, keywords = self._extract_features(
+            article_text
+        )
+
+        best_event, best_score = self._find_best_event(
+            embedding,
+            entities,
+            keywords,
+        )
+
+        if best_event is None:
+
+            logger.info(
+                "No existing events found. Creating first event."
+            )
+
+            return self._create_event(
+                article,
+                embedding,
+                entities,
+                keywords,
+            )
+
+        logger.info(
+            f"Best Match: {best_event.title} "
+            f"(score={best_score:.4f})"
+        )
+
+        threshold = Settings.EVENT_SIMILARITY_THRESHOLD
+
+        if best_score >= threshold:
+
+            logger.info(
+                f"Matched existing event "
+                f"(threshold={Settings.EVENT_SIMILARITY_THRESHOLD:.2f})"
+            )
+
+            return best_event
+
+        logger.info(
+            f"Best score ({best_score:.4f}) is below threshold "
+            f"({Settings.EVENT_SIMILARITY_THRESHOLD:.2f})."
+        )
+
+        logger.info("Creating a new event.")
+
+        return self._create_event(
+            article,
+            embedding,
+            entities,
+            keywords,
+        )
+
+    # ---------------------------------------------------------------
+    # Helpers
+    # ---------------------------------------------------------------
+
+    def _prepare_article_text(self, article) -> str:
+        """
+        Combine article title, summary and content into one string.
+        """
 
         parts = [
             article.title or "",
@@ -55,30 +120,43 @@ class EventService:
             if part and part.strip()
         )
 
-        # ---------------------------------------------------------
-        # Generate embedding
-        # ---------------------------------------------------------
+        if not article_text:
+            raise ValueError(
+                "Article contains no usable text."
+            )
 
-        article_embedding = embedding_model.encode(article_text)
-        
-        article_entities = ner_model.extract(
-            article_text
-        )
+        return article_text
 
-        article_keywords = self.keyword_extractor.extract(
-            article_text
-        )
+    def _extract_features(self, article_text: str) -> tuple[list[float], dict, list[str]]:
+        """
+        Generate all AI features required for event matching.
+        """
+
+        embedding = embedding_model.encode(article_text)
+
+        entities = ner_model.extract(article_text)
+
+        keywords = self.keyword_extractor.extract(article_text)
 
         logger.info(
-            f"Generated embedding ({len(article_embedding)} dimensions)"
+            f"Generated embedding ({len(embedding)} dimensions)"
         )
 
-        # ---------------------------------------------------------
-        # Load recent events
-        # ---------------------------------------------------------
+        return embedding, entities, keywords
 
-        events = self.event_repo.get_recent_events()
+    def _find_best_event(
+        self,
+        embedding,
+        entities,
+        keywords,
+    ):
+        """
+        Find the best matching event among recent events.
+        """
 
+        events = self.event_repo.get_recent_events(
+            Settings.EVENT_LOOKUP_LIMIT
+        )
         logger.info(
             f"Loaded {len(events)} existing events."
         )
@@ -90,21 +168,17 @@ class EventService:
         best_event = None
         best_score = float("-inf")
 
-        # ---------------------------------------------------------
-        # Compare with every event
-        # ---------------------------------------------------------
-
         for event in events:
 
             if event.embedding is None:
                 continue
 
             score, details = HybridSimilarity.score(
-                article_embedding,
+                embedding,
                 event.embedding,
-                article_entities,
+                entities,
                 event.entities or {},
-                article_keywords,
+                keywords,
                 event.keywords or [],
             )
 
@@ -117,80 +191,56 @@ class EventService:
             )
 
             if score > best_score:
+
                 best_score = score
                 best_event = event
 
         logger.info("-" * 70)
 
-        # ---------------------------------------------------------
-        # No events in database
-        # ---------------------------------------------------------
+        return best_event, best_score
 
-        if best_event is None:
+    def _create_event(
+        self,
+        article,
+        embedding,
+        entities,
+        keywords,
+    ):
+        """
+        Create and initialize a new event.
+        """
 
-            logger.info(
-                "No existing events found. Creating first event."
-            )
-
-            new_event = self.event_repo.create_event(
-                title=article.title,
-                summary=article.summary or "",
-            )
-
-            new_event.embedding = article_embedding
-
-            self.event_repo.update(new_event)
-
-            logger.info(
-                f"Created Event #{new_event.id}"
-            )
-
-            return new_event
-
-        logger.info(
-            f"Best Match: {best_event.title} "
-            f"(score={best_score:.4f})"
-        )
-
-        # ---------------------------------------------------------
-        # Existing event matched
-        # ---------------------------------------------------------
-
-        if best_score >= Settings.EVENT_SIMILARITY_THRESHOLD:
-
-            logger.info(
-                f"Matched existing event "
-                f"(threshold={Settings.EVENT_SIMILARITY_THRESHOLD:.2f})"
-            )
-
-            return best_event
-
-        # ---------------------------------------------------------
-        # Create new event
-        # ---------------------------------------------------------
-
-        logger.info(
-            f"Best score ({best_score:.4f}) is below threshold "
-            f"({Settings.EVENT_SIMILARITY_THRESHOLD:.2f})."
-        )
-
-        logger.info("Creating a new event.")
-
-        new_event = self.event_repo.create_event(
+        event = self.event_repo.create_event(
             title=article.title,
             summary=article.summary or "",
         )
 
-        new_event.embedding = article_embedding
+        event.embedding = embedding
+        event.entities = entities
+        event.keywords = keywords
 
-        new_event.entities = article_entities
-
-        new_event.keywords = article_keywords
-
-        self.event_repo.update(new_event)
+        self.event_repo.update(event)
 
         logger.info(
-            f"Created Event #{new_event.id}"
+            f"Created Event #{event.id}"
         )
 
-        return new_event
+        return event
+
+    def _update_event_features(
+        self,
+        event,
+        article,
+    ):
+        """
+        Future work
+
+        - Merge keywords
+        - Merge named entities
+        - Update representative summary
+        - Refresh embedding
+        - Increase article count
+        - Update last_updated timestamp
+        """
+
+        pass
