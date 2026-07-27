@@ -40,6 +40,8 @@ class Settings:
     MAX_RETRIES = 3
     
     EVENT_SIMILARITY_THRESHOLD = 0.72
+    
+    EVENT_LOOKUP_LIMIT = 100
 
     USER_AGENT = (
         "NewsLensAI/1.0 "
